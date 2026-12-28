@@ -1636,3 +1636,127 @@ def test_wc403_unchanged_workflow_line_is_not_reported(repo):
     repo.write(_workflow("      - run: pytest")).commit()
     repo.write(_workflow("      - run: pytest\n        timeout-minutes: 10"))
     assert findings_for(repo.check(), "WC403") == []
+
+
+_TOTAL = "def test_total():\n    assert charge(1) == 100\n"
+_TOTAL_AGAIN = "def test_total():\n    assert charge(0) == 0\n"
+_IN_CLASS = "class TestPay:\n    def test_total(self):\n        assert charge(1) == 100\n"
+_ONE_CASE = "@pytest.mark.parametrize('n', [1])\ndef test_total(n):\n    assert charge(n) == n * 100\n"
+
+
+def _hides(repo, old: str, new: str, path: str = "tests/test_total.py"):
+    """WC403 findings when the test file changes from `old` to `new`; without `old` the file is new."""
+    head = "import pytest\nfrom app.pay import charge\n\n\n"
+    if old:
+        repo.write({path: head + old}).commit()
+    repo.write({path: head + new})
+    return findings_for(repo.check(), "WC403")
+
+
+@pytest.mark.parametrize(
+    "old, new, symbol, line, hidden",
+    [
+        (_TOTAL, _TOTAL + "\n\n" + _TOTAL_AGAIN, "test_total", 9, "5"),
+        (_TOTAL, _TOTAL_AGAIN + "\n\n" + _TOTAL, "test_total", 9, "5"),  # the new one is above and never runs
+        ("", _TOTAL + "\n\n" + _TOTAL_AGAIN, "test_total", 9, "5"),
+        (_TOTAL, _TOTAL + "\n\nasync " + _TOTAL_AGAIN, "test_total", 9, "5"),
+        (_ONE_CASE, _ONE_CASE + "\n\n" + _ONE_CASE.replace("[1]", "[2]"), "test_total", 11, "6"),
+        (
+            _IN_CLASS,
+            _IN_CLASS + "\n    def test_total(self):\n        assert charge(0) == 0\n",
+            "TestPay.test_total",
+            9,
+            "6",
+        ),
+        (  # a third copy next to an old pair
+            _TOTAL + "\n\n" + _TOTAL_AGAIN,
+            _TOTAL + "\n\n" + _TOTAL_AGAIN + "\n\n" + _TOTAL,
+            "test_total",
+            13,
+            "5, 9",
+        ),
+    ],
+    ids=["function", "above", "new-file", "async", "parametrize", "method", "third"],
+)
+def test_wc403_second_test_with_the_same_name_hides_the_first(repo, old, new, symbol, line, hidden):
+    (f,) = _hides(repo, old, new)
+    assert (f.severity.value, f.symbol, f.line) == ("warning", symbol, line)
+    assert f"line {hidden})" in f.message
+    assert "tests/test_total.py:" + hidden.split(", ")[0] in f.hint
+
+
+def test_wc403_hidden_test_is_not_also_reported_as_lost_assertions(repo):
+    old = _TOTAL + "    assert charge(2) == 200\n"
+    (f,) = _hides(repo, old, old + "\n\n" + _TOTAL_AGAIN)
+    assert "same name" in f.message
+
+
+def test_wc403_hidden_test_without_any_assertion_left_is_still_an_error(repo):
+    hits = _hides(repo, _TOTAL, _TOTAL + "\n\ndef test_total():\n    charge(0)\n")
+    assert {(f.severity.value, "same name" in f.message, "lost assertions (1 -> 0)" in f.message) for f in hits} == {
+        ("warning", True, False),
+        ("error", False, True),
+    }
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        "if charge(1):\n    def test_total():\n        assert charge(1)\nelse:\n    def test_total():\n        assert charge(2)\n",
+        "try:\n    import numpy\n\n    def test_total():\n        assert charge(1)\n"
+        "except ImportError:\n    def test_total():\n        assert charge(2)\n",
+        "match charge(1):\n    case 100:\n        def test_total():\n            assert charge(1)\n"
+        "    case _:\n        def test_total():\n            assert charge(2)\n",
+        _TOTAL + "\n\nif charge(1):\n    def test_total():\n        assert charge(0) == 0\n",
+        _IN_CLASS + "\n\n" + _IN_CLASS.replace("TestPay", "TestRefund"),
+        _TOTAL + "\n\n" + _IN_CLASS,
+        "from typing import overload\n\n\n@overload\n" + _TOTAL + "\n\n" + _TOTAL_AGAIN,
+        "@pytest.fixture\n" + _TOTAL + "\n\n@pytest.fixture\n" + _TOTAL_AGAIN,
+        "from app.cases import case\n\n\n@case\n" + _TOTAL + "\n\n" + _TOTAL_AGAIN,
+        _TOTAL + "\n\ntest_one = test_total\n\n\n" + _TOTAL_AGAIN,
+        "from app.cases import case\n\n\n" + _TOTAL + "\n\n@case(test_total)\n" + _TOTAL_AGAIN,
+        _IN_CLASS.replace("TestPay", "Gateway") + "\n    def test_total(self):\n        assert charge(0) == 0\n",
+        _TOTAL + "\n\n" + _TOTAL_AGAIN.replace("test_total", "test_total_of_nothing"),
+    ],
+    ids=[
+        "if-else",
+        "try-except",
+        "match",
+        "one-in-if",
+        "two-classes",
+        "module-and-class",
+        "overload",
+        "fixture",
+        "unknown-decorator",
+        "used-before",
+        "used-in-decorator",
+        "helper-class",
+        "other-name",
+    ],
+)
+def test_wc403_same_test_name_that_hides_nothing_stays_silent(repo, new):
+    assert not _hides(repo, "", new)
+
+
+def test_wc403_old_pair_of_tests_with_the_same_name_stays_silent(repo):
+    pair = _TOTAL + "\n\n" + _TOTAL_AGAIN
+    assert not _hides(repo, pair, pair.replace("charge(0) == 0", "charge(3) == 300"))
+
+
+def test_wc403_same_test_name_in_a_helper_file_stays_silent(repo):
+    assert not _hides(repo, "", _TOTAL + "\n\n" + _TOTAL_AGAIN, path="tests/factories.py")
+
+
+def test_wc403_hidden_test_survives_the_cache_and_an_old_cache_is_reparsed(repo):
+    repo.write({"tests/test_total.py": "from app.pay import charge\n\n\n" + _TOTAL + "\n\n" + _TOTAL_AGAIN})
+    for _ in range(2):  # the second run reads the cache
+        (f,) = findings_for(repo.check(use_cache=True), "WC403")
+        assert "same name" in f.message
+    cache = _cache_path(repo.root)
+    saved = json.loads(cache.read_text(encoding="utf-8"))
+    saved["schema"] = 46  # the parser did not record hidden tests yet
+    for module in saved["files"].values():
+        for symbol in module["symbols"].values():
+            symbol.pop("hidden_tests", None)
+    cache.write_text(json.dumps(saved), encoding="utf-8")
+    assert findings_for(repo.check(use_cache=True), "WC403")

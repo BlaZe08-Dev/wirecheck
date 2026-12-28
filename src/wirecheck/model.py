@@ -93,6 +93,7 @@ class Symbol:
     test_skips: list[str] = field(default_factory=list)  # skip / xfail markers on a test
     test_patched_calls: list[str] = field(default_factory=list)  # monkeypatched targets asserted directly
     test_unchecked: str = ""  # "no-assert" | "bare-compare" when a test checks nothing
+    hidden_tests: list[int] = field(default_factory=list)  # lines of earlier tests that this one replaces
     property_value: str = ""  # definite literal or simple return annotation for a property getter
     # What a call gives: "coroutine", "async generator", "value" (certainly nothing to await) or "" (unknown).
     call_result: str = ""

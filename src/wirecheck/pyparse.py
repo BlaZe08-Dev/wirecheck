@@ -1081,6 +1081,38 @@ def _apply_test_patches(mod: Module, tree: ast.Module) -> None:
                         sym.test_patched_calls = pyfacts.patched_self_calls(item, mod.imports, shadowed)
 
 
+def _keeps_test(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Only pytest marks, unittest skips and mock patches: another decorator may register the function."""
+    parts = [_dotted(d).split(".") for d in node.decorator_list]
+    return all("mark" in p or "patch" in p or p[-1] in pyfacts.SKIP_NAMES for p in parts)
+
+
+def _apply_hidden_tests(mod: Module, tree: ast.Module) -> None:
+    """Record the earlier tests that a test with the same name, directly in the same body, replaces."""
+    for owner in [tree, *(s for s in tree.body if isinstance(s, ast.ClassDef))]:
+        prefix = f"{owner.name}." if isinstance(owner, ast.ClassDef) else ""
+        last: dict[str, int] = {}  # test name -> index of its latest definition
+        hidden: dict[str, list[int]] = {}
+        for i, stmt in enumerate(owner.body):
+            if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) or not stmt.name.startswith("test"):
+                continue
+            name = stmt.name
+            if name in last:
+                old = owner.body[last[name]]
+                # `first = test_a` or `@test_a.register` still reaches the earlier one.
+                used = any(
+                    isinstance(n, ast.Name) and n.id == name
+                    for between in owner.body[last[name] + 1 : i + 1]
+                    for n in ast.walk(between)
+                )
+                if _keeps_test(old) and not used:
+                    hidden.setdefault(name, []).append(old.lineno)
+            last[name] = i
+            sym = mod.symbols.get(prefix + name)
+            if sym is not None and sym.line == stmt.lineno:
+                sym.hidden_tests = hidden.get(name, [])
+
+
 def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Module:
     """Parse one Python file into a :class:`Module`."""
     mod = Module(
@@ -1128,6 +1160,7 @@ def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Mo
     if is_test:
         _apply_shared_skips(mod, tree)
         _apply_test_patches(mod, tree)
+        _apply_hidden_tests(mod, tree)
     first_line = None
     if tree.body:
         first = tree.body[0]

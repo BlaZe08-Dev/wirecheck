@@ -550,7 +550,8 @@ def masked_test_steps(ctx: CheckContext) -> Iterator[Finding]:
 
 
 def weakened_tests(ctx: CheckContext) -> Iterator[Finding]:
-    """WC403: deleted tests, new skips, removed assertions, monkeypatched self-calls, new tests without assertions.
+    """WC403: deleted tests, new skips, removed assertions, monkeypatched self-calls, new tests without assertions,
+    tests that a later test with the same name replaces.
 
     Tests that move to another file (same name, new location) are not deletions, and
     deletions that come with removed production code are reported as information only.
@@ -610,6 +611,23 @@ def weakened_tests(ctx: CheckContext) -> Iterator[Finding]:
             continue
         base = ctx.base_modules.get(m.path)
         before, after = _test_symbols(base), _test_symbols(m)
+        hiding = set()
+        if own_names or _still_collected(ctx, m):
+            for qual, new in after.items():
+                known = len(before[qual].hidden_tests) if qual in before else 0
+                if len(new.hidden_tests) <= known or not _may_be_collected(m, new):
+                    continue
+                hiding.add(qual)
+                lines = ", ".join(map(str, new.hidden_tests))
+                yield finding(
+                    "WC403",
+                    Severity.WARNING,
+                    m,
+                    new.line,
+                    f"test `{qual}` replaces an earlier test with the same name, which never runs (line {lines})",
+                    f"Rename one of them so both run; the earlier one is at {m.path}:{new.hidden_tests[0]}.",
+                    qual,
+                )
         old_hashes_patched = {
             s.body_hash: set(s.test_patched_calls) for s in before.values() if s.body_hash and s.test_patched_calls
         }
@@ -695,7 +713,7 @@ def weakened_tests(ctx: CheckContext) -> Iterator[Finding]:
                     "Fix the code so the test passes instead of skipping it.",
                     qual,
                 )
-            if old.test_asserts > new.test_asserts:
+            if old.test_asserts > new.test_asserts and (qual not in hiding or new.test_asserts == 0):
                 sev = Severity.ERROR if new.test_asserts == 0 and not source_removed else Severity.WARNING
                 yield finding(
                     "WC403",
