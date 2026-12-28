@@ -95,7 +95,7 @@ _SEVERE_STUBS = {"not-implemented", "not-implemented-constant", "return-stub", "
 
 def _placeholder_allowed(ctx: CheckContext, m: Module, sym: Symbol) -> bool:
     """Stubs that are meant to be empty: no-ops, abstract methods, hook specifications, dunders."""
-    if sym.kind not in ("function", "method") or not sym.stub or sym.is_dunder:
+    if sym.kind not in ("function", "method") or sym.is_dunder:
         return True
     if any(w in sym.name.lower() for w in _NOOP_WORDS) or _is_abstract_context(ctx, m, sym):
         return True
@@ -105,8 +105,37 @@ def _placeholder_allowed(ctx: CheckContext, m: Module, sym: Symbol) -> bool:
     )
 
 
+# Two decisions and a fallthrough, or a loop. A flag or version check that got simpler has 3 or 4 statements.
+_MIN_REAL_BODY = 5
+
+
+def _may_override(ctx: CheckContext, m: Module, sym: Symbol) -> bool:
+    """A base class has this method, or may have it. A constant is then a normal answer to its question."""
+    owner = _owner_class(m, sym)
+    if not owner:
+        return False
+    idx = ctx.index
+    fq = f"{m.name}.{owner}"
+    return idx.class_info(fq) is None or any(
+        base is None or base.kind != "class" or idx.class_has_member(base.fq, sym.name) is not False
+        for base in idx.class_bases(fq)
+    )
+
+
+def _became_constant(ctx: CheckContext, m: Module, old: Symbol, sym: Symbol) -> bool:
+    """The body did real work and is now a single `return` of a constant."""
+    return (
+        bool(sym.constant_return)
+        and sym.body_size == 1
+        and old.body_size >= _MIN_REAL_BODY
+        and not old.constant_return  # the rest of the old body never ran
+        and not ctx.renamed_to(m.path, old)  # the work moved to a new function
+        and not _may_override(ctx, m, sym)
+    )
+
+
 def gutted_symbols(ctx: CheckContext, m: Module) -> list[Symbol]:
-    """Existing functions whose real body the change replaced with a placeholder."""
+    """Existing functions whose real body the change replaced with a placeholder or a constant."""
     base = ctx.base_modules.get(m.path)
     if base is None:
         return []
@@ -115,10 +144,14 @@ def gutted_symbols(ctx: CheckContext, m: Module) -> list[Symbol]:
         old = base.symbols.get(qual)
         if (
             old is not None
-            and sym.stub
             and not old.stub
             and old.kind == sym.kind
-            and ctx.changes.touches(m.path, sym.line, sym.end_line)
+            and (
+                ctx.changes.touches(m.path, sym.line, sym.end_line)
+                if sym.stub
+                # Often a pure deletion that keeps the last `return True`, so there is no added line to look for.
+                else _became_constant(ctx, m, old, sym)
+            )
         ):
             out.append(sym)
     return out
@@ -130,12 +163,14 @@ def placeholder_implementations(ctx: CheckContext) -> Iterator[Finding]:
         if m.is_test or m.path.endswith(".pyi") or PurePosixPath(m.path).name == "conftest.py":
             continue
         gutted = {s.qualname for s in gutted_symbols(ctx, m)}
-        for sym in [*ctx.new_symbols(m), *(m.symbols[q] for q in sorted(gutted))]:
+        new = [s for s in ctx.new_symbols(m) if s.stub]  # a new function may return a constant
+        for sym in [*new, *(m.symbols[q] for q in sorted(gutted))]:
             if _placeholder_allowed(ctx, m, sym):
                 continue
             markers = _markers_in(m, sym)
-            severe = sym.stub in _SEVERE_STUBS or bool(markers)
-            body = _STUB_BODIES[sym.stub]
+            # A constant can be the right answer, so that is never more than a warning.
+            severe = bool(sym.stub) and (sym.stub in _SEVERE_STUBS or bool(markers))
+            body = _STUB_BODIES[sym.stub] if sym.stub else f"`{sym.constant_return}`"
             extra = f" and is marked {', '.join(repr(x) for x in sorted(set(markers)))}" if markers else ""
             if sym.qualname in gutted:
                 msg = f"{sym.kind} `{sym.qualname}` lost its implementation: its body is now {body}{extra}"

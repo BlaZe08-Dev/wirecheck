@@ -183,7 +183,7 @@ Each mined contract has `(value, support, confidence)` and is enforced only abov
 | Rule | Default | Fires when |
 | --- | --- | --- |
 | WC201 bad-call | error | a new call to a project function, method or class passes an unknown keyword, too many positional arguments, or misses a required one |
-| WC202 broken-caller | error | a changed signature makes an existing, unchanged call site invalid |
+| WC202 broken-caller | error | a changed signature, or a change to or from `async def`, makes an existing, unchanged call site invalid |
 | WC203 dangling-reference | error | a symbol removed or renamed by the change is still imported or called somewhere else, or listed in the `__all__` of its module |
 
 **Wiring (WC3xx)**
@@ -202,7 +202,7 @@ Each mined contract has `(value, support, confidence)` and is enforced only abov
 
 | Rule | Default | Fires when |
 | --- | --- | --- |
-| WC401 placeholder-implementation | error | a new non-abstract function whose body is only `pass`, `...`, a docstring, or `raise NotImplementedError`, or an existing one the change gutted to such a body |
+| WC401 placeholder-implementation | error | a new non-abstract function whose body is only `pass`, `...`, a docstring, or `raise NotImplementedError`, or an existing one the change gutted to such a body; a real body (5 or more statements) that became a single `return` of a constant is a warning |
 | WC402 give-up-marker | warning | new comments or strings such as `TODO`, `FIXME`, "in a real implementation", "for simplicity", "placeholder", "mock data" |
 | WC403 test-weakened | error | the change adds a skip or xfail (also via `pytestmark`), removes assertions from a test, or deletes a test function; a new test without an assertion is info |
 | WC404 test-special-casing | error | new library code that branches on being under test (`PYTEST_CURRENT_TEST`, `"pytest" in sys.modules`, …) |

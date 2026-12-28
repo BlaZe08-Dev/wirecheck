@@ -88,11 +88,14 @@ class Symbol:
     body_size: int = 0  # number of AST statements in the body
     params: ParamSpec | None = None
     stub: str = ""  # "pass" | "ellipsis" | "docstring" | "not-implemented" | "not-implemented-constant" when the body is a placeholder
+    constant_return: str = ""  # e.g. "return True" when the body starts with it; not a stub, a new function may do that
     test_asserts: int = -1  # for test functions: assertion count (-1 = not a test)
     test_skips: list[str] = field(default_factory=list)  # skip / xfail markers on a test
     test_patched_calls: list[str] = field(default_factory=list)  # monkeypatched targets asserted directly
     test_unchecked: str = ""  # "no-assert" | "bare-compare" when a test checks nothing
     property_value: str = ""  # definite literal or simple return annotation for a property getter
+    # What a call gives: "coroutine", "async generator", "value" (certainly nothing to await) or "" (unknown).
+    call_result: str = ""
 
     @property
     def is_dunder(self) -> bool:
@@ -137,6 +140,9 @@ class CallSite:
     kwstar: bool = False  # **kwargs at the call
     expects_error: bool = False  # inside `with pytest.raises(TypeError)` and friends: a bad call on purpose
     end_line: int = 0  # last line of a call written over several lines
+    # What happens to the result: "await", "value" (dropped, or used in a way that fails or means something
+    # else for a coroutine), or "" when it may still be awaited: passed on, returned, stored, ...
+    result_use: str = ""
 
     @property
     def checkable(self) -> bool:
