@@ -287,6 +287,7 @@ class _Collector(ast.NodeVisitor):
         self._value_reads: dict[
             int, tuple[str, int, int]
         ] = {}  # only direct attribute operands, not nested callable arguments
+        self._with_calls: dict[int, str] = {}  # call a `with` enters -> the statement
         # Accesses that may fail on purpose: probed with hasattr()/getattr(x, "a", d) in the
         # same scope, or inside `try: ... except AttributeError`. Their receiver is unknown.
         self.guards: list[set[tuple[str, str]]] = []
@@ -403,6 +404,7 @@ class _Collector(ast.NodeVisitor):
                 constant_return=constant,
                 property_value=pyfacts.property_value(node) if self.class_stack else "",
                 call_result=pyfacts.call_result(node),
+                is_generator=pyfacts.is_generator(node),
             )
             if self.mod.is_test and node.name.startswith("test"):
                 sym = self.mod.symbols[qual]
@@ -574,6 +576,8 @@ class _Collector(ast.NodeVisitor):
                 kind = "constant" if t.id.isupper() else "variable"
                 if t.id == "__all__":
                     continue
+                if t.id in self.mod.symbols:
+                    self.mod.symbols[t.id].is_generator = False  # `f = wrap(f)`
                 self.mod.symbols.setdefault(
                     t.id,
                     Symbol(
@@ -772,8 +776,11 @@ class _Collector(ast.NodeVisitor):
         expects_store = pyfacts.expects_attribute_error(node)
         may_fail = pyfacts.expects_import_error(node)
         probes_name = pyfacts.expects_name_error(node)
+        statement = "async with" if isinstance(node, ast.AsyncWith) else "with"
         self.patch_error_depth += probes or expects_store or may_fail  # also `with raises(...), patch(...):`
         for item in node.items:
+            if isinstance(item.context_expr, ast.Call):
+                self._with_calls[id(item.context_expr)] = statement
             self.visit(item)
         self.attr_error_depth += probes
         self.call_error_depth += expects
@@ -978,6 +985,7 @@ class _Collector(ast.NodeVisitor):
             self.mod.dunder_all_partial = True
         site = pyfacts.call_site(node)
         site.result_use = self.result_uses.get(id(node), "")
+        site.with_statement = self._with_calls.pop(id(node), "")
         if self.call_error_depth:
             site.expects_error = True
         if isinstance(func, ast.Attribute) and (typ := self._receiver_type(func.value)):

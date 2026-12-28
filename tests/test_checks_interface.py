@@ -1167,3 +1167,179 @@ def test_wc203_script_that_also_exists_next_to_the_dockerfile(repo):
     repo.write(files).commit("p")
     repo.delete("run.py")
     assert not findings_for(repo.check(), "WC203")
+
+
+@pytest.mark.parametrize(
+    ("header", "deco"),
+    [
+        ("from contextlib import contextmanager\n", "@contextmanager\n"),
+        ("from contextlib import asynccontextmanager\n", "@asynccontextmanager\n"),
+        ("import contextlib\n", "@contextlib.contextmanager\n"),
+        ("import contextlib as cl\n", "@cl.asynccontextmanager\n"),
+    ],
+)
+def test_wc201_contextlib_decorators_preserve_signature(repo, header, deco):
+    src = f'{header}{deco}def session(name):\n    yield name\n\ndef run():\n    with session("a", "b"):\n        pass\n'
+    repo.write({"app/__init__.py": "", "app/main.py": src})
+    (f,) = findings_for(repo.check(), "WC201")
+    assert f.symbol == "app.main.session"
+
+
+@pytest.mark.parametrize(
+    ("header", "deco"),
+    [
+        ("def contextmanager(fn):\n    return fn\n", "@contextmanager\n"),
+        ("from custom_lib import contextmanager\n", "@contextmanager\n"),
+        ("import custom_lib as contextlib\n", "@contextlib.asynccontextmanager\n"),
+    ],
+)
+def test_wc201_non_contextlib_decorators_stay_untrusted(repo, header, deco):
+    src = f'{header}{deco}def session(name):\n    yield name\n\ndef run():\n    with session("a", "b"):\n        pass\n'
+    repo.write({"app/__init__.py": "", "app/main.py": src})
+    assert not findings_for(repo.check(), "WC201")
+
+
+# WC202: a lost context manager --------------------------------------------------------
+_MANAGER = "from contextlib import contextmanager\n\n\n@contextmanager\ndef session(name=None):\n    yield 1\n"
+_BARE = "def session(name=None):\n    yield 1\n"
+
+
+def _lose_manager(tmp_path, caller, old=_MANAGER, new=_BARE):
+    repo = Repo(tmp_path).write({"app/__init__.py": "", "app/db.py": old, "app/api.py": caller}).commit()
+    repo.write({"app/db.py": new})
+    return repo
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "from app.db import session\n\nwith session() as s:\n    pass\n",
+        "from app.db import session as open_session\n\nwith open_session():\n    pass\n",
+        "from app import db\n\ndef f():\n    with db.session() as s:\n        return s\n",
+        "from app.db import session\n\ndef f(args):\n    with open('x'), session(*args) as s:\n        return s\n",
+    ],
+)
+def test_wc202_with_on_a_function_that_lost_contextmanager(tmp_path, caller):
+    (f,) = findings_for(_lose_manager(tmp_path, caller).check(), "WC202")
+    assert f.path == "app/api.py" and "lost `@contextmanager`" in f.message and "TypeError" in f.message
+    assert "app/db.py" in f.hint
+
+
+@pytest.mark.parametrize("written", ["asynccontextmanager", "contextlib.asynccontextmanager"])
+def test_wc202_async_with_on_a_function_that_lost_asynccontextmanager(tmp_path, written):
+    top = "import contextlib" if "." in written else f"from contextlib import {written}"
+    old = f"{top}\n\n\n@{written}\nasync def session():\n    yield 1\n"
+    caller = "from app.db import session\n\nasync def f():\n    async with session() as s:\n        return s\n"
+    repo = _lose_manager(tmp_path, caller, old, "async def session():\n    yield 1\n")
+    (f,) = findings_for(repo.check(), "WC202")
+    assert f"lost `@{written}`" in f.message and "`async with`" in f.message
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "from app.db import Repo\n\ndef f(repo: Repo):\n    with repo.session():\n        pass\n",
+        "from app.db import Repo\n\ndef f():\n    repo = Repo()\n    with repo.session():\n        pass\n",
+        "from app.db import Repo\n\nclass Sub(Repo):\n    def f(self):\n        with self.session():\n            pass\n",
+    ],
+)
+def test_wc202_with_on_a_method_that_lost_contextmanager(tmp_path, caller):
+    old = (
+        "from contextlib import contextmanager\n\n\nclass Repo:\n"
+        "    @contextmanager\n    def session(self):\n        yield 1\n"
+    )
+    repo = _lose_manager(tmp_path, caller, old, "class Repo:\n    def session(self):\n        yield 1\n")
+    (f,) = findings_for(repo.check(), "WC202")
+    assert "`Repo.session` lost" in f.message
+
+
+def test_wc202_with_on_a_static_method_that_lost_contextmanager(tmp_path):
+    new = "class Repo:\n    @staticmethod\n    def session():\n        yield 1\n"
+    old = "from contextlib import contextmanager\n\n\n" + new.replace(
+        "    def session", "    @contextmanager\n    def session"
+    )
+    caller = "from app.db import Repo\n\nwith Repo.session():\n    pass\n"
+    assert len(findings_for(_lose_manager(tmp_path, caller, old, new).check(), "WC202")) == 1
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        # still a context manager
+        "class session:\n    def __enter__(self):\n        return 1\n\n    def __exit__(self, *exc):\n        pass\n",
+        "from app.tools import managed\n\n\n@managed\ndef session(name=None):\n    yield 1\n",
+        "from app.tools import Lock\n\n\ndef session(name=None):\n    return Lock()\n",
+        "from contextlib import contextmanager\n\n\ndef session(name=None):\n"
+        "    @contextmanager\n    def inner():\n        yield 1\n\n    return inner()\n",
+        "from contextlib import contextmanager\n\n\n" + _BARE + "\n\nsession = contextmanager(session)\n",
+        "from contextlib import contextmanager\n\n\n"
+        + _BARE
+        + "\n\nfor _name in ('session',):\n    globals()[_name] = contextmanager(globals()[_name])\n",
+    ],
+)
+def test_wc202_silent_when_the_name_may_still_be_a_context_manager(tmp_path, new):
+    caller = "from app.db import session\n\nwith session() as s:\n    pass\n"
+    assert not findings_for(_lose_manager(tmp_path, caller, new=new).check(), "WC202")
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "from app.db import session\n\nfor s in session():\n    pass\nrows = list(session())\n",
+        "from contextlib import contextmanager\n\nfrom app.db import session\n\nwith contextmanager(session)():\n    pass\n",
+        "from contextlib import closing\n\nfrom app.db import session\n\nwith closing(session()):\n    pass\n",
+        "from contextlib import contextmanager\n\nfrom app.db import session\n\n"
+        "session = contextmanager(session)\nwith session():\n    pass\n",
+        "from app.db import session\n\ndef f(session):\n    with session():\n        pass\n",
+        # already broken before the change
+        "from app.db import session\n\nasync def f():\n    async with session():\n        pass\n",
+        "import pytest\n\nfrom app.db import session\n\ndef test_f():\n"
+        "    with pytest.raises(TypeError):\n        with session():\n            pass\n",
+    ],
+)
+def test_wc202_silent_for_uses_that_do_not_enter_the_lost_context_manager(tmp_path, caller):
+    assert not findings_for(_lose_manager(tmp_path, caller).check(), "WC202")
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        # a subclass may still give a context manager
+        (
+            "class Repo:\n    @contextmanager\n    def session(self):\n        yield 1\n\n"
+            "    def use(self):\n        with self.session():\n            pass\n\n\n"
+            "class Sub(Repo):\n    @contextmanager\n    def session(self):\n        yield 2\n",
+            "    @contextmanager\n    def session(self):\n        yield 1\n",
+        ),
+        # wrapped again in the class body
+        (
+            "class Repo:\n    @contextmanager\n    def session(self):\n        yield 1\n\n"
+            "    def use(self):\n        with self.session():\n            pass\n",
+            None,
+        ),
+    ],
+)
+def test_wc202_silent_for_methods_that_may_still_be_context_managers(tmp_path, old, new):
+    old = "from contextlib import contextmanager\n\n\n" + old
+    if new:
+        changed = old.replace(new, new.replace("    @contextmanager\n", ""), 1)
+    else:
+        changed = old.replace("    @contextmanager\n", "").replace(
+            "        yield 1\n", "        yield 1\n\n    session = contextmanager(session)\n"
+        )
+    repo = Repo(tmp_path).write({"app/__init__.py": "", "app/db.py": old}).commit()
+    repo.write({"app/db.py": changed})
+    assert not findings_for(repo.check(), "WC202")
+
+
+def test_wc202_silent_for_a_with_line_the_change_wrote(tmp_path):
+    repo = _lose_manager(tmp_path, "X = 1\n")
+    repo.write({"app/api.py": "from app.db import session\n\nwith session():\n    pass\n"})
+    assert not findings_for(repo.check(), "WC202")
+
+
+def test_wc202_lost_contextmanager_is_found_from_a_warm_cache(tmp_path):
+    caller = "from app.db import session\n\nwith session():\n    pass\n"
+    repo = _lose_manager(tmp_path, caller)
+    for _ in range(2):  # the second run reads the parsed modules back from the cache
+        assert len(findings_for(repo.check(use_cache=True), "WC202")) == 1
