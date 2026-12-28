@@ -88,6 +88,7 @@ class Symbol:
     body_size: int = 0  # number of AST statements in the body
     params: ParamSpec | None = None
     stub: str = ""  # "pass" | "ellipsis" | "docstring" | "not-implemented" | "not-implemented-constant" when the body is a placeholder
+    constant_return: str = ""  # e.g. "return True" when the body starts with it; not a stub, a new function may do that
     test_asserts: int = -1  # for test functions: assertion count (-1 = not a test)
     test_skips: list[str] = field(default_factory=list)  # skip / xfail markers on a test
     test_patched_calls: list[str] = field(default_factory=list)  # monkeypatched targets asserted directly

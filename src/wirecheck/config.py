@@ -181,7 +181,8 @@ RULE_DOCS = {
     "WC307": "A new function has the same name and arity as an existing project function elsewhere. "
     "Example: a second `format_money(amount)` in views.py while utils.format_money exists.",
     "WC401": "A new function's body is only `pass`, `...`, a docstring, `raise NotImplementedError` or `raise NotImplemented` and it is not "
-    "abstract. Example: `def refund(order): pass`.",
+    "abstract. Also an existing function whose real body became such a placeholder, or a single `return` of a "
+    "constant (always a warning). Example: `def refund(order): pass`.",
     "WC402": "New comments or docstrings show the work was left unfinished or faked: TODO, 'in a real "
     "implementation', 'for simplicity', 'placeholder', 'mock data', '... existing code ...'.",
     "WC403": "The change weakens tests: deletes a test, adds skip/xfail, removes assertions, or monkeypatches a "

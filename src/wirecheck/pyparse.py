@@ -370,6 +370,8 @@ class _Collector(ast.NodeVisitor):
         if self.func_depth == 0 and len(self.class_stack) <= 1:
             qual = ".".join(self.class_stack + [node.name])
             digest, size = _body_fingerprint(node)
+            # Of two definitions (`try: ... except ImportError:`) only the last is kept, and it may be the fallback.
+            constant = "" if qual in self.mod.symbols else pyfacts.constant_return(node)
             self.mod.symbols[qual] = Symbol(
                 name=node.name,
                 qualname=qual,
@@ -387,6 +389,7 @@ class _Collector(ast.NodeVisitor):
                 body_size=size,
                 params=pyfacts.param_spec(node.args),
                 stub=pyfacts.stub_kind(node),
+                constant_return=constant,
                 property_value=pyfacts.property_value(node) if self.class_stack else "",
             )
             if self.mod.is_test and node.name.startswith("test"):

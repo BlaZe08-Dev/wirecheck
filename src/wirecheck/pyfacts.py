@@ -352,6 +352,24 @@ def stub_kind(node: FunctionNode) -> str:
     return ""
 
 
+def constant_return(node: FunctionNode) -> str:
+    """The source of the first statement when it returns a constant, e.g. "return True", else "".
+
+    A filled list or dict does not count: it is often real data.
+    """
+    body = _strip_docstring(node.body)
+    if not body or not isinstance(body[0], ast.Return):
+        return ""
+    value = body[0].value
+    number = value.operand if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.USub) else value
+    empty = (
+        isinstance(value, (ast.List, ast.Tuple)) and not value.elts or isinstance(value, ast.Dict) and not value.keys
+    )
+    if value is None or isinstance(number, ast.Constant) or empty:
+        return excerpt(ast.unparse(body[0]))
+    return ""
+
+
 def _walk_own(nodes: list[ast.stmt]):
     """Walk statements without descending into nested functions, classes or lambdas."""
     stack: list[ast.AST] = list(reversed(nodes))

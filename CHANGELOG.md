@@ -12,6 +12,10 @@
 - WC103 leaves an attribute alone that `hasattr`, `except AttributeError` or `pytest.raises(AttributeError)` guards, and
   one that another copy of the module defines, such as a file next to a script (#279).
 
+**Catches more**
+- WC401 warns when the real body of an existing function became a single `return` of a constant, such as
+  `return True` (#106).
+
 ## 0.6.0 (2026-12-28)
 
 **New**

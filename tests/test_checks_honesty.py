@@ -251,6 +251,129 @@ def test_wc401_silent_in_tests(repo):
     assert not findings_for(repo.check(), "WC401")
 
 
+# Two decisions and a fallthrough: body_size 5, the shortest old body that counts as real work.
+_CHECKS = """
+def is_valid(order):
+    if not order.items:
+        return False
+    if order.total < 0:
+        return False
+    return True
+"""
+
+
+def _replaced(repo, before: str, after: str):
+    """WC401 findings after `before` was committed in app/orders.py and then changed to `after`."""
+    repo.write({"app/orders.py": before}).commit("orders")
+    repo.write({"app/orders.py": after})
+    return findings_for(repo.check(), "WC401")
+
+
+@pytest.mark.parametrize(
+    "body, shown",
+    [
+        ("return True", "`return True`"),
+        ("return False", "`return False`"),
+        ("return None", "`return None`"),
+        ("return", "`return`"),
+        ("return 42", "`return 42`"),
+        ("return -1", "`return -1`"),
+        ("return 'ok'", "`return 'ok'`"),
+        ("return {}", "`return {}`"),
+        ("return []", "`return []`"),
+        ("return ()", "`return ()`"),
+        ("'''Check an order.'''\n    return True", "`return True`"),
+        ("# TODO: check the order\n    return True", "`return True`"),
+    ],
+)
+def test_wc401_real_body_replaced_by_a_constant_return(repo, body, shown):
+    (f,) = _replaced(repo, _CHECKS, f"def is_valid(order):\n    {body}\n")
+    assert f.symbol == "is_valid" and f.severity.value == "warning"
+    assert "lost its implementation" in f.message and shown in f.message
+
+
+def test_wc401_constant_return_in_a_method_of_a_plain_class(repo):
+    before = "class Orders:\n" + "".join(f"    {line}\n" for line in _CHECKS.strip().splitlines())
+    (f,) = _replaced(repo, before, "class Orders:\n    def is_valid(order):\n        return True\n")
+    assert f.symbol == "Orders.is_valid"
+
+
+def test_wc401_not_implemented_text_stays_an_error(repo):
+    (f,) = _replaced(repo, _CHECKS, "def is_valid(order):\n    return 'not implemented'\n")
+    assert f.severity.value == "error"
+
+
+def test_wc401_silent_for_a_new_constant_function(repo):
+    repo.write(_pay("def supports_refunds():\n    return True\n"))
+    assert not findings_for(repo.check(), "WC401")
+
+
+def test_wc401_silent_when_a_short_function_got_simpler(repo):
+    # body_size 4, one below the limit: a version or import probe that is no longer needed
+    before = """
+        def has_json():
+            try:
+                import json
+            except ImportError:
+                return False
+            return True
+    """
+    assert not _replaced(repo, before, "def has_json():\n    return True\n")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "return {'paid': 1, 'open': 2}",
+        "return ['paid', 'open']",
+        "return DEFAULT",
+        "return NotImplemented",
+        "return dict()",
+        "log(order)\n    return True",
+        "return True\n    log(order)",
+    ],
+)
+def test_wc401_silent_when_the_new_body_is_more_than_a_constant(repo, body):
+    assert not _replaced(repo, _CHECKS, f"def is_valid(order):\n    {body}\n")
+
+
+def test_wc401_silent_when_only_dead_code_was_removed(repo):
+    before = _CHECKS.replace("def is_valid(order):\n", "def is_valid(order):\n    return True\n")
+    assert not _replaced(repo, before, "def is_valid(order):\n    return True\n")
+
+
+def test_wc401_silent_for_a_constant_fallback_definition(repo):
+    real = "".join(f"    {line}\n" for line in _CHECKS.strip().splitlines())
+    after = f"try:\n    import json\n\n{real}except ImportError:\n\n    def is_valid(order):\n        return False\n"
+    assert not _replaced(repo, _CHECKS, after)
+
+
+def test_wc401_silent_when_the_body_moved_to_a_new_function(repo):
+    after = (
+        "def is_valid(order):\n    return True\n\n\n" + _CHECKS.strip().replace("is_valid", "is_valid_strict") + "\n"
+    )
+    assert not _replaced(repo, _CHECKS, after)
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "from django.contrib import admin\n\n\nclass Orders(admin.ModelAdmin):\n",  # may override anything
+        "class Base:\n    def is_valid(order):\n        return order.ok\n\n\nclass Orders(Base):\n",
+    ],
+)
+def test_wc401_silent_when_an_override_answers_with_a_constant(repo, head):
+    real = "".join(f"    {line}\n" for line in _CHECKS.strip().splitlines())
+    assert not _replaced(repo, head + real, head + "    def is_valid(order):\n        return False\n")
+
+
+def test_constant_return_is_not_a_stub_for_the_duplicate_rules(repo):
+    # WC307 skips stubs. An existing `return True` must still count as a real function there.
+    repo.write({"app/flags.py": "def supports_refunds(shop):\n    return True\n"}).commit("flags")
+    repo.write(_pay("def supports_refunds(shop):\n    return shop.refunds\n"))
+    assert findings_for(repo.check(), "WC307")
+
+
 # WC402 ------------------------------------------------------------------------------
 def test_wc402_give_up_phrases(repo):
     repo.write(
