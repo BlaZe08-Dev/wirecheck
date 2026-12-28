@@ -148,7 +148,8 @@ RULE_DOCS = {
     "Example: `def f(:` left behind by an interrupted edit. Reported as information only when the file "
     "did not parse before the change either.",
     "WC101": "An import names a project module or symbol that does not exist. "
-    "Example: `from app.users import fetch_user` when app/users.py defines `get_user`.",
+    "Example: `from app.users import fetch_user` when app/users.py defines `get_user`. "
+    'The target of `mock.patch("app.users.fetch_user")` is checked the same way.',
     "WC102": "A third-party package is imported that is neither installed nor declared as a dependency "
     "(error), or installed but undeclared (warning). Hallucinated package names are a supply-chain risk. "
     "Example: `import fastjsonx`.",

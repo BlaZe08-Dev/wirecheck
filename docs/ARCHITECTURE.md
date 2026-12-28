@@ -172,7 +172,7 @@ Each mined contract has `(value, support, confidence)` and is enforced only abov
 | Rule | Default | Fires when |
 | --- | --- | --- |
 | WC100 syntax-error | error | a changed file does not parse (info when it did not parse before the change either) |
-| WC101 unresolved-import | error | `from project.mod import X` where `X` does not exist; `import project.missing` |
+| WC101 unresolved-import | error | `from project.mod import X` where `X` does not exist; `import project.missing`; `mock.patch("project.mod.X")` |
 | WC102 unknown-package | error | a third-party import that is not stdlib, not declared, not installed (warning if installed but undeclared) |
 | WC103 unresolved-module-attribute | error | `mod.X` where `mod` is a project module without `X` |
 | WC104 undefined-name | error | a name used in new code that no visible scope binds and that is not a builtin |

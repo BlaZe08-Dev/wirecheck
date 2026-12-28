@@ -97,6 +97,7 @@ class Symbol:
     property_value: str = ""  # definite literal or simple return annotation for a property getter
     # What a call gives: "coroutine", "async generator", "value" (certainly nothing to await) or "" (unknown).
     call_result: str = ""
+    is_generator: bool = False  # the body yields and the name is not assigned again
 
     @property
     def is_dunder(self) -> bool:
@@ -144,6 +145,7 @@ class CallSite:
     # What happens to the result: "await", "value" (dropped, or used in a way that fails or means something
     # else for a coroutine), or "" when it may still be awaited: passed on, returned, stored, ...
     result_use: str = ""
+    with_statement: str = ""  # "with" | "async with" when the call is what the statement enters
 
     @property
     def checkable(self) -> bool:
@@ -206,6 +208,15 @@ class DynamicImport:
 
 
 @dataclass
+class PatchTarget:
+    """The string that `mock.patch("app.store.save")` replaces."""
+
+    target: str
+    line: int  # of the string, which may stand below the start of the call
+    in_try: bool = False  # inside `try` or `pytest.raises(AttributeError)`: it may fail on purpose
+
+
+@dataclass
 class AttrRef:
     base: str  # local name the attribute is read from
     attr: str
@@ -261,6 +272,7 @@ class Module:
     has_module_getattr: bool = False
     dynamic_imports: bool = False  # importlib / pkgutil / __import__ usage
     dynamic_import_calls: list[DynamicImport] = field(default_factory=list)
+    patch_targets: list[PatchTarget] = field(default_factory=list)
     uses_logging: bool = False
     print_calls: list[int] = field(default_factory=list)
     bare_excepts: list[int] = field(default_factory=list)  # not those that end in a plain `raise`

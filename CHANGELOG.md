@@ -6,9 +6,13 @@
 - WC101 and WC103 check the code cells of changed Jupyter notebooks and show the cell and its line (#279). The other
   rules do not read notebooks yet. New Claude Code hooks also run after `NotebookEdit`; for a hook you already have, add
   it to the `matcher`.
+- WC101 reports a `mock.patch("app.store.svae")` target that does not exist in the project, also for `mocker.patch`
+  (#233).
 - WC105 checks the name after `super()` when the class has exactly one base class, in the project (#247).
 - WC202 reports old calls that do not await a function that became async, and calls that still await one that no longer
   is (#236).
+- WC202 reports an old `with` or `async with` on a function or method that lost `@contextmanager` or
+  `@asynccontextmanager` and still yields (#327).
 - WC403 warns when a new test has the name of another test in the same module or class, so only one of them runs (#107).
 
 **Fewer false alarms**

@@ -341,6 +341,80 @@ def unresolved_imports(ctx: CheckContext) -> Iterator[Finding]:
                 module,
             )
 
+        for patch in m.patch_targets:
+            if patch.in_try or not ctx.is_new_line(m, patch.line):
+                continue
+            problem = _missing_patch_target(ctx, patch.target)
+            if problem is not None:
+                message, hint, missing = problem
+                yield finding("WC101", Severity.ERROR, m, patch.line, message, hint, missing)
+
+
+def _missing_patch_target(ctx: CheckContext, target: str) -> tuple[str, str, str] | None:
+    """(message, hint, missing name) for a `mock.patch` target that does not exist; None if it does or may.
+
+    Follows the name one part at a time, through packages, modules, re-exports and classes, and
+    gives up at the first part whose attributes we cannot know, such as a variable or a library.
+    """
+    idx = ctx.index
+    if not idx.is_project_module(target):
+        return None
+    where, *parts = target.split(".")  # `where` is the module reached so far
+    for i, part in enumerate(parts):
+        full = f"{where}.{part}"
+        last = i == len(parts) - 1
+        mod = idx.resolve(where)
+        is_module = idx.resolve(full) is not None or any(n.startswith(full + ".") for n in idx.modules)
+        if mod is None:
+            if is_module:
+                where = full
+                continue
+            if not any(n.startswith(where + ".") for n in idx.modules) or unknowable_module(ctx, full):
+                return None
+            hint = did_you_mean(part, _children(ctx, where)) or "Run `wirecheck map` to see the modules."
+            message = f"`{part}` does not exist in `{where}`" if last else f"`{full}` is not a module in this project"
+            return message, hint, full
+        if last and hasattr(builtins, part):
+            return None  # `patch("app.store.open")` works: mock creates the names of builtins
+        ref = idx.resolve_local(mod, part)
+        if is_module:
+            bound = part in mod.symbols or part in mod.top_bound
+            if bound and (ref is None or ref.kind != "module" or idx.resolve(ref.fq) is not idx.resolve(full)):
+                return None  # `from .Net import Net`: the class or the module, depending on the Python version
+            where = full
+            continue
+        if idx.module_defines(mod, part) is False:
+            if part in idx.foreign_attr_stores or defined_in_any_copy(ctx, where, part):
+                return None
+            if mod.is_package and unknowable_module(ctx, full):
+                return None  # a file we do not read, or a namespace shared with an installed library
+            names = _public_names(mod) | _children(ctx, mod.name)
+            hint = did_you_mean(part, names)
+            if mod.is_package and not last:
+                hint = hint or "Run `wirecheck map` to see the modules."
+                return f"`{full}` is not a module in this project", hint, full
+            hint = hint or f"Check `{mod.path}` for the real name."
+            return f"`{part}` is not defined in `{where}` ({mod.path})", hint, full
+        if last or ref is None:
+            return None
+        if ref.kind == "module":
+            where = ref.fq
+            continue
+        return _missing_class_member(ctx, ref.fq, parts[i + 1]) if ref.kind == "class" else None
+    return None
+
+
+def _missing_class_member(ctx: CheckContext, cls: str, attr: str) -> tuple[str, str, str] | None:
+    """Like `_missing_patch_target`, for `attr` of a project class."""
+    idx = ctx.index
+    if attr in idx.foreign_attr_stores or idx.class_has_member(cls, attr) is not False:
+        return None
+    mod, info = idx.class_info(cls)  # type: ignore[misc]
+    if len(files_for_module(ctx, mod.name)) > 1:
+        return None  # another package of the same name may have it (monorepos)
+    hint = did_you_mean(attr, idx.class_members(cls)) or f"Check `{mod.path}` for the real name."
+    return f"`{info.name}` ({mod.path}:{info.line}) has no member `{attr}`", hint, f"{cls}.{attr}"
+
 
 _SETUP_PY_BUILD_PACKAGES = frozenset({"setuptools", "pkg_resources", "wheel"})
 

@@ -26,6 +26,7 @@ from .model import (
     Module,
     NameCall,
     NameUse,
+    PatchTarget,
     Symbol,
 )
 
@@ -286,6 +287,7 @@ class _Collector(ast.NodeVisitor):
         self._value_reads: dict[
             int, tuple[str, int, int]
         ] = {}  # only direct attribute operands, not nested callable arguments
+        self._with_calls: dict[int, str] = {}  # call a `with` enters -> the statement
         # Accesses that may fail on purpose: probed with hasattr()/getattr(x, "a", d) in the
         # same scope, or inside `try: ... except AttributeError`. Their receiver is unknown.
         self.guards: list[set[tuple[str, str]]] = []
@@ -298,6 +300,8 @@ class _Collector(ast.NodeVisitor):
         self.attr_scopes: list[_Scope] = []  # where each of `mod.attr_refs` stands
         self.call_scopes: list[_Scope] = []  # where each of `mod.name_calls` stands
         self.result_uses: dict[int, str] = {}  # id(call) -> `CallSite.result_use`
+        self.patch_error_depth = 0  # a missing `mock.patch` target is caught or expected here
+        self.patches: list[tuple[str, PatchTarget, _Scope]] = []  # calls that may be `mock.patch`, with the callee
         self.bound_lines: dict[str, int] = {}  # name -> line of its first binding
         self.annotation_depth = 0
         self.name_error_depth = 0  # inside `try: ... except NameError` and friends
@@ -400,6 +404,7 @@ class _Collector(ast.NodeVisitor):
                 constant_return=constant,
                 property_value=pyfacts.property_value(node) if self.class_stack else "",
                 call_result=pyfacts.call_result(node),
+                is_generator=pyfacts.is_generator(node),
             )
             if self.mod.is_test and node.name.startswith("test"):
                 sym = self.mod.symbols[qual]
@@ -571,6 +576,8 @@ class _Collector(ast.NodeVisitor):
                 kind = "constant" if t.id.isupper() else "variable"
                 if t.id == "__all__":
                     continue
+                if t.id in self.mod.symbols:
+                    self.mod.symbols[t.id].is_generator = False  # `f = wrap(f)`
                 self.mod.symbols.setdefault(
                     t.id,
                     Symbol(
@@ -769,7 +776,11 @@ class _Collector(ast.NodeVisitor):
         expects_store = pyfacts.expects_attribute_error(node)
         may_fail = pyfacts.expects_import_error(node)
         probes_name = pyfacts.expects_name_error(node)
+        statement = "async with" if isinstance(node, ast.AsyncWith) else "with"
+        self.patch_error_depth += probes or expects_store or may_fail  # also `with raises(...), patch(...):`
         for item in node.items:
+            if isinstance(item.context_expr, ast.Call):
+                self._with_calls[id(item.context_expr)] = statement
             self.visit(item)
         self.attr_error_depth += probes
         self.call_error_depth += expects
@@ -783,6 +794,7 @@ class _Collector(ast.NodeVisitor):
         self.store_error_depth -= expects_store
         self.name_error_depth -= probes_name
         self.try_depth -= may_fail
+        self.patch_error_depth -= probes or expects_store or may_fail
 
     visit_AsyncWith = visit_With
 
@@ -973,6 +985,7 @@ class _Collector(ast.NodeVisitor):
             self.mod.dunder_all_partial = True
         site = pyfacts.call_site(node)
         site.result_use = self.result_uses.get(id(node), "")
+        site.with_statement = self._with_calls.pop(id(node), "")
         if self.call_error_depth:
             site.expects_error = True
         if isinstance(func, ast.Attribute) and (typ := self._receiver_type(func.value)):
@@ -998,6 +1011,9 @@ class _Collector(ast.NodeVisitor):
         literal_import = self._import_module_literal(node)
         if literal_import is not None:
             self.mod.dynamic_import_calls.append(DynamicImport(literal_import, node.lineno, in_try=self.try_depth > 0))
+        if (patched := pyfacts.patch_target(node)) is not None and (callee := pyfacts.dotted(func)):
+            may_fail = self.try_depth > 0 or self.patch_error_depth > 0
+            self.patches.append((callee, PatchTarget(patched.value, patched.lineno, in_try=may_fail), self.scope))
         if fname in ("getattr", "hasattr") and len(node.args) >= 2:
             arg = node.args[1]
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
@@ -1154,6 +1170,12 @@ def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Mo
         c
         for c, scope in zip(mod.name_calls, collector.call_scopes, strict=True)
         if not scope.hides(c.callee.split(".")[0])
+    ]
+    mod.patch_targets = [
+        target
+        for callee, target, scope in collector.patches
+        if pyfacts.is_mocker_patch(callee)
+        or (pyfacts.is_mock_patch(callee, mod.imports) and not scope.hides(callee.split(".")[0]))
     ]
     # `__getattr__, __dir__, _ = lazy.attach(...)` binds it without a definition.
     mod.has_module_getattr = "__getattr__" in mod.symbols or "__getattr__" in mod.top_bound
