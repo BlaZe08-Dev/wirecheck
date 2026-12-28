@@ -1195,6 +1195,17 @@ def _apply_hidden_tests(mod: Module, tree: ast.Module) -> None:
                 sym.hidden_tests = hidden.get(name, [])
 
 
+def _apply_param_cases(mod: Module, tree: ast.Module) -> None:
+    """Count the `parametrize` cases of each test; those of its class multiply them."""
+    for owner in [tree, *(s for s in tree.body if isinstance(s, ast.ClassDef))]:
+        prefix, shared = (f"{owner.name}.", owner.decorator_list) if isinstance(owner, ast.ClassDef) else ("", [])
+        for stmt in owner.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                sym = mod.symbols.get(prefix + stmt.name)
+                if sym is not None and sym.test_asserts >= 0 and sym.line == stmt.lineno:
+                    sym.param_cases = pyfacts.param_cases(stmt.decorator_list + shared)
+
+
 def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Module:
     """Parse one Python file into a :class:`Module`."""
     mod = Module(
@@ -1265,6 +1276,7 @@ def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Mo
         _apply_shared_skips(mod, tree)
         _apply_test_patches(mod, tree)
         _apply_hidden_tests(mod, tree)
+        _apply_param_cases(mod, tree)
     first_line = None
     if tree.body:
         first = tree.body[0]

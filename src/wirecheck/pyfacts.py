@@ -8,6 +8,7 @@ bodies, test assertions and give-up markers.
 from __future__ import annotations
 
 import ast
+import math
 import re
 from collections import Counter
 from collections.abc import Container
@@ -622,6 +623,30 @@ def test_facts(node: FunctionNode) -> tuple[int, list[str]]:
         elif isinstance(sub, ast.withitem):
             pass
     return asserts, skips
+
+
+def param_cases(decorators: list[ast.expr]) -> int:
+    """Different cases that `parametrize` decorators write out; 0 without any, or when one list is not literal."""
+    counts = []
+    for deco in decorators:
+        if not isinstance(deco, ast.Call) or not dotted(deco.func).endswith("mark.parametrize"):
+            continue
+        values = deco.args[1] if len(deco.args) > 1 else None
+        for kw in deco.keywords:
+            if kw.arg == "argvalues":
+                values = kw.value
+        if not isinstance(values, (ast.List, ast.Tuple)) or any(isinstance(v, ast.Starred) for v in values.elts):
+            return 0
+        cases = set()
+        for case in values.elts:
+            if isinstance(case, ast.Call) and dotted(case.func) in ("pytest.param", "param"):
+                marks = [n for kw in case.keywords if kw.arg == "marks" for n in ast.walk(kw.value)]
+                if any(dotted(n).rsplit(".", 1)[-1] in SKIP_NAMES for n in marks):
+                    continue
+                case = case.args[0] if len(case.args) == 1 else ast.Tuple(case.args, ast.Load())
+            cases.add(ast.dump(case))
+        counts.append(len(cases))
+    return math.prod(counts) if counts else 0
 
 
 _CHECK_NAME = re.compile(r"assert|check|snapshot", re.IGNORECASE)
