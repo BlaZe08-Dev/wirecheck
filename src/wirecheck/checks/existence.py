@@ -212,7 +212,8 @@ def files_for_module(ctx: CheckContext, dotted: str) -> list[str]:
     """
     rel = dotted.replace(".", "/")
     tails = (f"{rel}.py", f"{rel}/__init__.py", f"{rel}.pyi")
-    return [p for p in ctx.index.by_path if p in tails or p.endswith(tuple("/" + t for t in tails))]
+    paths = (*ctx.index.by_path, *ctx.index.scripts)  # `my-notebooks/helper.py` is no module name, but importable there
+    return [p for p in paths if p in tails or p.endswith(tuple("/" + t for t in tails))]
 
 
 def defined_in_any_copy(ctx: CheckContext, dotted: str, name: str) -> bool:
@@ -222,7 +223,7 @@ def defined_in_any_copy(ctx: CheckContext, dotted: str, name: str) -> bool:
     if files_for_module(ctx, submodule) or _on_disk(ctx, submodule):
         return True
     for path in files_for_module(ctx, dotted):
-        mod = idx.by_path.get(path)
+        mod = idx.module_at(path)
         if mod is not None and idx.module_defines(mod, name) is not False:
             return True
     return False
@@ -549,6 +550,30 @@ def unknown_packages(ctx: CheckContext) -> Iterator[Finding]:
                 )
 
 
+def _package_rebinds(ctx: CheckContext, package: str, name: str) -> bool:
+    """Whether `from package import name` may give something else than the submodule of that name.
+
+    A package with `from .Net import Net` in its `__init__.py` hands out the class, not the file `Net.py`.
+    """
+    idx = ctx.index
+    pkg = idx.resolve(package)
+    if pkg is None:
+        return False
+    imported = False
+    for imp in pkg.imports:
+        if imp.in_function:
+            continue
+        if imp.is_star:
+            source = idx.resolve(imp.module)
+            if source is not None and source is not pkg and idx.module_binds(source, name) is not False:
+                return True
+        elif imp.alias == name:
+            imported = True
+            if (f"{imp.module}.{imp.name}" if imp.name else imp.module) != f"{package}.{name}":
+                return True
+    return name in pkg.symbols or (name in pkg.top_bound and not imported)
+
+
 def _module_aliases(ctx: CheckContext, m: Module) -> dict[str, Module]:
     idx = ctx.index
     out: dict[str, Module] = {}
@@ -566,7 +591,7 @@ def _module_aliases(ctx: CheckContext, m: Module) -> dict[str, Module]:
                     out[imp.alias] = target
         else:
             target = idx.resolve(f"{imp.module}.{imp.name}")
-            if target is not None:
+            if target is not None and not _package_rebinds(ctx, imp.module, imp.name):
                 out[imp.alias] = target
     return out
 
@@ -574,8 +599,13 @@ def _module_aliases(ctx: CheckContext, m: Module) -> dict[str, Module]:
 def unresolved_module_attributes(ctx: CheckContext) -> Iterator[Finding]:
     """WC103: `mod.X` where `mod` is a project module without `X`."""
     idx = ctx.index
-    for m in ctx.changed_modules():
+    for m in (*ctx.changed_modules(), *ctx.changed_notebooks()):
         aliases = _module_aliases(ctx, m)
+        stored = idx.foreign_attr_stores
+        if (nb := ctx.notebooks.get(m.path)) is not None:
+            aliases = {name: target for name, target in aliases.items() if nb.is_sure(name)}
+            # A notebook is not part of the index. Strings count for `setattr(users, "extra", 1)` in any cell.
+            stored = stored | m.foreign_attr_stores | m.string_refs
         if not aliases:
             continue
         reported: set[tuple[str, str]] = set()
@@ -583,10 +613,10 @@ def unresolved_module_attributes(ctx: CheckContext) -> Iterator[Finding]:
             target = aliases.get(ref.base)
             if target is None or (ref.base, ref.attr) in reported or not ctx.is_new_line(m, ref.line):
                 continue
-            if idx.module_defines(target, ref.attr) is not False or ref.attr in idx.foreign_attr_stores:
+            if idx.module_defines(target, ref.attr) is not False or ref.attr in stored:
                 continue  # defined, unknowable, or assigned onto some object at runtime
-            if _on_disk(ctx, f"{target.name}.{ref.attr}"):
-                continue  # a submodule we cannot read, e.g. `app/fast.pyx`
+            if defined_in_any_copy(ctx, target.name, ref.attr):
+                continue  # in a file next to this one, in another package, or in one we cannot read (`app/fast.pyx`)
             if ctx.deps.is_external(target.name.split(".")[0]):
                 continue  # the name may refer to a third-party library rather than this module
             reported.add((ref.base, ref.attr))
@@ -648,7 +678,7 @@ def undefined_names(ctx: CheckContext) -> Iterator[Finding]:
 
 
 def unknown_members(ctx: CheckContext) -> Iterator[Finding]:
-    """WC105: `self.x` / `obj.x` / `self.dep.x` where the project class has no such member.
+    """WC105: `self.x` / `obj.x` / `self.dep.x` / `super().x` where the project class has no such member.
 
     Also `obj.x = ...` where `x` is a property with no setter.
     """
@@ -659,12 +689,16 @@ def unknown_members(ctx: CheckContext) -> Iterator[Finding]:
         for acc in m.member_accesses:
             if not ctx.is_new_line(m, acc.line) or acc.attr.startswith("__"):
                 continue
-            cls = idx.resolve_type(m, acc.type_expr)
+            after_super = acc.type_expr.startswith("@super:")
+            cls = idx.super_class(m, acc.type_expr[7:]) if after_super else idx.resolve_type(m, acc.type_expr)
             if cls is None or (cls, acc.attr) in reported or acc.attr in foreign:
                 continue
             if idx.class_has_member(cls, acc.attr) is not False:
                 continue
-            if idx.is_mixin(cls) or any(idx.class_has_member(d, acc.attr) for d in idx.descendants(cls)):
+            # `super()` never looks in a subclass, so there the name of an override proves nothing.
+            if not after_super and (
+                idx.is_mixin(cls) or any(idx.class_has_member(d, acc.attr) for d in idx.descendants(cls))
+            ):
                 continue  # supplied by a subclass or a sibling mixin
             reported.add((cls, acc.attr))
             yield _unknown_member_finding(ctx, m, acc.receiver, acc.attr, acc.line, cls)

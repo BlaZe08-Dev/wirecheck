@@ -133,7 +133,9 @@ One `ast` pass per file. Records:
 * Added lines come from comparing the code of the base version with the code now. Git's added lines count JSON, where
   a line gets a comma when another one follows, and `nbstripout` makes git count a different file than the one on disk.
 * A notebook that writes a `.py` file (`%%writefile`) or runs `git clone` is not judged: its imports may find that code.
-* Only rules that ask for `changed_notebooks()` see notebooks, for now WC101. They are not part of the index.
+* Cells run in any order, so names belong to the whole notebook. `is_sure(name)` tells whether an imported name can only
+  mean that import. WC103 skips the others.
+* Only rules that ask for `changed_notebooks()` see notebooks, for now WC101 and WC103. They are not part of the index.
 
 ### C. Configuration (`config.py`)
 `[tool.wirecheck]` or `.wirecheck.toml`: source roots, extra entry points, rule selection
@@ -174,7 +176,7 @@ Each mined contract has `(value, support, confidence)` and is enforced only abov
 | WC102 unknown-package | error | a third-party import that is not stdlib, not declared, not installed (warning if installed but undeclared) |
 | WC103 unresolved-module-attribute | error | `mod.X` where `mod` is a project module without `X` |
 | WC104 undefined-name | error | a name used in new code that no visible scope binds and that is not a builtin |
-| WC105 unknown-member | error | `self.x`, `obj.x` or `self.dep.x` where the receiver's project class (with its project bases) has no such method or attribute, or `obj.x = ...` on a property with no setter |
+| WC105 unknown-member | error | `self.x`, `obj.x` or `self.dep.x` where the receiver's project class (with its project bases) has no such method or attribute, `super().x` where the only base class has none, or `obj.x = ...` on a property with no setter |
 
 **Interface (WC2xx)**
 
