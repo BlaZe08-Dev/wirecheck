@@ -26,6 +26,7 @@ from .model import (
     Module,
     NameCall,
     NameUse,
+    PatchTarget,
     Symbol,
 )
 
@@ -293,6 +294,8 @@ class _Collector(ast.NodeVisitor):
         self.scoped_loads: list[tuple[NameUse, _Scope]] = []
         self.attr_scopes: list[_Scope] = []  # where each of `mod.attr_refs` stands
         self.call_scopes: list[_Scope] = []  # where each of `mod.name_calls` stands
+        self.patch_error_depth = 0  # a missing `mock.patch` target is caught or expected here
+        self.patches: list[tuple[str, PatchTarget, _Scope]] = []  # calls that may be `mock.patch`, with the callee
         self.bound_lines: dict[str, int] = {}  # name -> line of its first binding
         self.annotation_depth = 0
         self.name_error_depth = 0  # inside `try: ... except NameError` and friends
@@ -757,6 +760,7 @@ class _Collector(ast.NodeVisitor):
         expects_store = pyfacts.expects_attribute_error(node)
         may_fail = pyfacts.expects_import_error(node)
         probes_name = pyfacts.expects_name_error(node)
+        self.patch_error_depth += probes or expects_store or may_fail  # also `with raises(...), patch(...):`
         for item in node.items:
             self.visit(item)
         self.attr_error_depth += probes
@@ -771,6 +775,7 @@ class _Collector(ast.NodeVisitor):
         self.store_error_depth -= expects_store
         self.name_error_depth -= probes_name
         self.try_depth -= may_fail
+        self.patch_error_depth -= probes or expects_store or may_fail
 
     visit_AsyncWith = visit_With
 
@@ -978,6 +983,9 @@ class _Collector(ast.NodeVisitor):
         literal_import = self._import_module_literal(node)
         if literal_import is not None:
             self.mod.dynamic_import_calls.append(DynamicImport(literal_import, node.lineno, in_try=self.try_depth > 0))
+        if (patched := pyfacts.patch_target(node)) is not None and (callee := pyfacts.dotted(func)):
+            may_fail = self.try_depth > 0 or self.patch_error_depth > 0
+            self.patches.append((callee, PatchTarget(patched.value, patched.lineno, in_try=may_fail), self.scope))
         if fname in ("getattr", "hasattr") and len(node.args) >= 2:
             arg = node.args[1]
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
@@ -1101,6 +1109,12 @@ def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Mo
         c
         for c, scope in zip(mod.name_calls, collector.call_scopes, strict=True)
         if not scope.hides(c.callee.split(".")[0])
+    ]
+    mod.patch_targets = [
+        target
+        for callee, target, scope in collector.patches
+        if pyfacts.is_mocker_patch(callee)
+        or (pyfacts.is_mock_patch(callee, mod.imports) and not scope.hides(callee.split(".")[0]))
     ]
     # `__getattr__, __dir__, _ = lazy.attach(...)` binds it without a definition.
     mod.has_module_getattr = "__getattr__" in mod.symbols or "__getattr__" in mod.top_bound

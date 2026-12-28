@@ -204,6 +204,188 @@ def test_wc101_silent_when_the_import_is_expected_to_fail(repo, guard):
     assert {f.path for f in findings_for(repo.check(), "WC101")} == {"tests/test_other.py"}
 
 
+PATCHED = {
+    "app/__init__.py": "from .Net import Net\nfrom . import store\n",
+    "app/Net.py": "class Net:\n    def make(self): ...\n",
+    "app/store.py": """
+        import json
+        import os
+
+        from app import users
+        from app.users import UserRepository as Repo
+
+
+        class Base:
+            def ping(self): ...
+
+
+        class Client(Base):
+            timeout = 3
+
+            def __init__(self):
+                self.session = None
+
+            def get(self): ...
+
+
+        class Encoder(json.JSONEncoder): ...
+
+
+        class Proxy:
+            def __getattr__(self, name): ...
+
+
+        client = Client()
+
+
+        def save(user): ...
+    """,
+    "app/star.py": "from app.users import *\n",
+    "app/lazy.py": "def __getattr__(name): ...\n",
+    "app/state.py": "def setup():\n    global ready\n    ready = True\n",
+    "app/setup.py": "from app import state\n\nstate.extra = 1\n",
+    "space/part/mod.py": "def go(): ...\n",
+}
+
+
+def patch_findings(repo, body):
+    """WC101 findings for a new test file; `PATCHED` is committed before it."""
+    repo.write(PATCHED).commit("modules")
+    repo.write({"tests/test_store.py": body})
+    return findings_for(repo.check(), "WC101")
+
+
+@pytest.mark.parametrize(
+    ("target", "message", "hint"),
+    [
+        ("app.store.svae", "`svae` is not defined in `app.store` (app/store.py)", "`save`"),
+        ("app.stroe.save", "`app.stroe` is not a module in this project", "`store`"),
+        ("app.gone", "`gone` is not defined in `app` (app/__init__.py)", "Check `app/__init__.py`"),
+        ("app.gone.save", "`app.gone` is not a module in this project", "wirecheck map"),
+        ("app.store.Clinet.get", "`Clinet` is not defined in `app.store`", "`Client`"),
+        ("app.store.Client.gte", "`Client` (app/store.py:12) has no member `gte`", "`get`"),
+        ("app.store.Client.pnig", "`Client` (app/store.py:12) has no member `pnig`", "`ping`"),
+        ("app.store.Client.open", "`Client` (app/store.py:12) has no member `open`", "Check `app/store.py`"),
+        ("app.store.users.get_usr", "`get_usr` is not defined in `app.users`", "`get_user`"),
+        ("app.store.Repo.svae", "`UserRepository` (app/users.py:1) has no member `svae`", "`save`"),
+        ("space.part.mdo.go", "`space.part.mdo` is not a module in this project", "`mod`"),
+        ("space.part.mdo", "`mdo` does not exist in `space.part`", "`mod`"),
+        ("space.part.mod.og", "`og` is not defined in `space.part.mod`", "Check `space/part/mod.py`"),
+    ],
+)
+def test_wc101_mock_patch_target_that_does_not_exist(repo, target, message, hint):
+    (f,) = patch_findings(repo, f'from unittest import mock\n\nwith mock.patch("{target}"):\n    pass\n')
+    assert message in f.message
+    assert hint in f.hint
+    assert f.line == 3
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "app.store.save",
+        "app.store.client",
+        "app.store",
+        "app.store.json",  # an imported name is an attribute too
+        "app.store.os.path.exits",  # what a library has is not ours to judge
+        "app.store.users.get_user",
+        "app.store.Client.get",
+        "app.store.Client.ping",  # inherited
+        "app.store.Client.timeout",
+        "app.store.Client.__init__",
+        "app.store.Client.get.cache",
+        "app.store.Encoder.anything",  # the base class is not ours
+        "app.store.Proxy.anything",
+        "app.store.client.anything",  # a variable
+        "app.store.save.anything",
+        "app.store.open",  # mock creates the names of builtins in a module
+        "app.store.__name__",
+        "app.star.anything",
+        "app.lazy.anything",
+        "app.state.ready",
+        "app.state.extra",  # set from another module
+        "app.Net.make",  # the class or the module: depends on the Python version
+        "space.part.mod.go",
+        "json.lodas",
+        "requests.gte",
+        "unknown_library.name",
+        "app",
+        "app.",
+    ],
+)
+def test_wc101_silent_for_mock_patch_target_that_exists_or_may(repo, target):
+    assert not patch_findings(repo, f'from unittest import mock\n\nwith mock.patch("{target}"):\n    pass\n')
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'from unittest.mock import patch\n\n@patch("app.store.svae")\ndef test_a(m): ...\n',
+        'from unittest.mock import patch as p\n\np("app.store.svae").start()\n',
+        'import unittest.mock\n\nunittest.mock.patch("app.store.svae", new=1).start()\n',
+        'import unittest.mock as um\n\num.patch(target="app.store.svae").start()\n',
+        'import mock\n\nmock.patch("app.store.svae", create=False).start()\n',
+        'def test_a(mocker):\n    x = 1\n    mocker.patch("app.store.svae")\n',
+        'from unittest.mock import patch\nwith patch("app.store.save"), \\\n        patch("app.store.svae"): ...\n',
+        'from unittest.mock import patch\npatch(\n    "app.store.svae",\n)\n',
+    ],
+)
+def test_wc101_every_way_to_call_mock_patch(repo, body):
+    (f,) = patch_findings(repo, body)
+    assert "`svae` is not defined in `app.store`" in f.message
+    assert f.line == 3
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'with patch("app.store.svae", create=True): ...',
+        'with patch("app.store.svae", 1, None, True): ...',
+        'with patch("app.store.svae", create=flag): ...',
+        'with patch("app.store.svae", **options): ...',
+        "with patch(*options): ...",
+        'with patch(f"app.store.{name}"): ...',
+        "with patch(name): ...",
+        'with patch.dict("app.store.svae"): ...',
+        'client.patch("app.store.svae")',
+        'def f(patch):\n    patch("app.store.svae")',
+        'try:\n    patch("app.store.svae").start()\nexcept AttributeError:\n    pass',
+        'with pytest.raises(AttributeError):\n    patch("app.store.svae").start()',
+        'with pytest.raises(AttributeError), patch("app.store.svae"): ...',
+        'with suppress(ImportError):\n    patch("app.stroe.save").start()',
+        'patch("app.store.svae").start()  # wirecheck: ignore[WC101]',
+    ],
+)
+def test_wc101_silent_for_mock_patch_that_may_miss_or_is_something_else(repo, body):
+    assert not patch_findings(repo, f"from unittest.mock import patch\n\n{body}\n")
+
+
+def test_wc101_silent_for_a_function_named_patch(repo):
+    assert not patch_findings(repo, 'from app.http import patch  # wirecheck: ignore\n\npatch("app.store.svae")\n')
+
+
+def test_wc101_mock_patch_only_on_new_lines_and_from_the_cache(repo):
+    old = 'from unittest.mock import patch\n\npatch("app.store.svae").start()\n'
+    repo.write({**PATCHED, "tests/test_store.py": old}).commit("old")
+    repo.write({"tests/test_store.py": old + 'patch("app.store.laod").start()\n'})
+    for _ in range(2):  # the second run reads the parse cache
+        (f,) = findings_for(repo.check(use_cache=True), "WC101")
+        assert f.line == 4 and "`laod`" in f.message
+
+
+def test_wc101_mock_patch_in_a_package_that_exists_twice(repo):
+    """Monorepos: another package of the same name may have the name."""
+    copy = {
+        "other/app/__init__.py": "",
+        "other/app/store.py": "class Client:\n    def fetch(self): ...\ndef load(): ...\n",
+    }
+    repo.write(copy)
+    body = (
+        'from unittest.mock import patch\n\npatch("app.store.load").start()\npatch("app.store.Client.fetch").start()\n'
+    )
+    assert not patch_findings(repo, body)
+
+
 # WC102 ------------------------------------------------------------------------------
 def test_wc102_hallucinated_package(repo):
     repo.write({"app/api.py": "import fastjsonxyz_not_real\n"})

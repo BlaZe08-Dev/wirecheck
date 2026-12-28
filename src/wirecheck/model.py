@@ -198,6 +198,15 @@ class DynamicImport:
 
 
 @dataclass
+class PatchTarget:
+    """The string that `mock.patch("app.store.save")` replaces."""
+
+    target: str
+    line: int  # of the string, which may stand below the start of the call
+    in_try: bool = False  # inside `try` or `pytest.raises(AttributeError)`: it may fail on purpose
+
+
+@dataclass
 class AttrRef:
     base: str  # local name the attribute is read from
     attr: str
@@ -253,6 +262,7 @@ class Module:
     has_module_getattr: bool = False
     dynamic_imports: bool = False  # importlib / pkgutil / __import__ usage
     dynamic_import_calls: list[DynamicImport] = field(default_factory=list)
+    patch_targets: list[PatchTarget] = field(default_factory=list)
     uses_logging: bool = False
     print_calls: list[int] = field(default_factory=list)
     bare_excepts: list[int] = field(default_factory=list)  # not those that end in a plain `raise`

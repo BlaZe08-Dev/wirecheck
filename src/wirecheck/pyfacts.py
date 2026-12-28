@@ -1230,6 +1230,38 @@ def _expects_raise(node: ast.With | ast.AsyncWith, errors: set[str]) -> bool:
     return False
 
 
+def patch_target(node: ast.Call) -> ast.Constant | None:
+    """The dotted name in `patch("app.store.save")`; None when it is not a plain string or need not exist."""
+    if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
+        return None
+    given = dict(zip(("target", "new", "spec", "create"), node.args, strict=False))
+    given.update((k.arg, k.value) for k in node.keywords if k.arg)
+    create = given.get("create")
+    if create is not None and not (isinstance(create, ast.Constant) and not create.value):
+        return None  # `create=True`, or a value we cannot read
+    target = given.get("target")
+    if not isinstance(target, ast.Constant) or not isinstance(target.value, str):
+        return None
+    parts = target.value.split(".")
+    return target if len(parts) > 1 and all(p.isidentifier() for p in parts) else None
+
+
+def is_mocker_patch(callee: str) -> bool:
+    """`mocker.patch`, from the fixtures of pytest-mock."""
+    return re.fullmatch(r"(?:\w+\.)*(?:(?:class|module|package|session)_)?mocker\.patch", callee) is not None
+
+
+def is_mock_patch(callee: str, imports: list[ImportRef]) -> bool:
+    """`patch` of unittest.mock (or its backport `mock`), under the name that the imports give it."""
+    for imp in imports:
+        full = f"{imp.module}.{imp.name}" if imp.name else imp.module
+        if callee == imp.alias or callee.startswith(f"{imp.alias}."):
+            real = full + callee[len(imp.alias) :]
+            if real in ("unittest.mock.patch", "mock.patch", "mock.mock.patch"):
+                return True
+    return False
+
+
 _IMPORT_ERRORS = {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
 
 
