@@ -67,7 +67,7 @@ _NON_SYMBOL_EXTS = {
     "js", "json", "lock", "log", "md", "pdf", "png", "py", "pyc", "rst", "sh", "sql", "svg",
     "tar", "toml", "ts", "txt", "wasm", "xml", "yaml", "yml", "zip",
 }  # fmt: skip
-_CACHE_SCHEMA = 45
+_CACHE_SCHEMA = 47
 _MODULE_DUNDERS = {
     "__file__",
     "__name__",
@@ -634,6 +634,23 @@ class ProjectIndex:
         ref = self.resolve_dotted(mod, type_expr)
         return ref.fq if ref is not None and ref.kind == "class" else None
 
+    def super_class(self, mod: Module, name: str) -> str | None:
+        """The project class where `super()` starts to look, in a method of class `name` of `mod`.
+
+        None unless `name` has exactly one base class, in the project, and is not combined with
+        other classes further down: then the final class decides what comes next.
+        """
+        fq = f"{mod.name}.{name}"
+        entry = self.class_info(fq)
+        if entry is None or entry[1].dynamic or "super" in mod.bound_names or self.is_mixin(fq):
+            return None
+        if any(len(self.classes[child][1].bases) > 1 for child in self.descendants(fq)):
+            return None
+        bases = self.class_bases(fq)
+        if len(bases) != 1 or bases[0] is None or bases[0].kind != "class":
+            return None
+        return bases[0].fq
+
     # ------------------------------------------------------------ classes
     @property
     def classes(self) -> dict[str, tuple[Module, ClassInfo]]:
@@ -1016,7 +1033,7 @@ def _plain(value):
         return [value.name, value.line]
     if isinstance(value, CallSite):
         row = [value.line, value.nargs, list(value.kwnames), value.star, value.kwstar, value.expects_error]
-        return [*row, value.end_line]
+        return [*row, value.end_line, value.result_use]
     if isinstance(value, NameCall):
         return [value.callee, _plain(value.call), value.arg_type]
     if isinstance(value, MemberAccess):

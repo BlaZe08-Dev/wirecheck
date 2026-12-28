@@ -158,12 +158,13 @@ RULE_DOCS = {
     "Example: calling `slugify(title)` without importing it.",
     "WC105": "A method or attribute is used on an object whose project class does not have it. "
     "Example: `self.repo.find_by_email(e)` when UserRepository only has `get_by_email`. "
-    "Also an assignment to a property that has no setter.",
+    "Also a wrong name after `super()`, and an assignment to a property that has no setter.",
     "WC201": "A project function, method or class is called with arguments it does not accept: an unknown "
     "keyword, too many positional arguments, or a missing required argument. "
     "Example: `create_user(email, role='admin')` when the signature is `create_user(email, name=None)`.",
     "WC202": "The change edits a signature and an existing call site elsewhere no longer fits it. "
-    "Example: adding a required `tenant` parameter to `charge()` while billing.py still calls `charge(amount)`.",
+    "Example: adding a required `tenant` parameter to `charge()` while billing.py still calls `charge(amount)`. "
+    "Also a function that becomes async while an old call does not await it, and the other way round.",
     "WC203": "The change removes or renames a symbol or module that other code still imports or calls, or a name "
     "that the `__all__` of its module still lists. "
     "Example: renaming `get_user` to `fetch_user` while api.py still imports `get_user`.",
