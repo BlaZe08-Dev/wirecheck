@@ -1187,3 +1187,214 @@ def test_wc303_silent_when_the_imported_object_is_not_one_known_router(repo, ser
     repo.write({**SHARED_APP, "app/server.py": server, "app/factory.py": "def make(): ...\n"})
     repo.write({"app/shop.py": shop_route()})
     assert not findings_for(repo.check(), "WC303")
+
+
+# WC303: Django urlpatterns duplicate path() -------------------------------------------
+
+
+def test_wc303_django_duplicate_path_in_urlpatterns(repo):
+    repo.write(
+        {
+            "app/urls.py": dedent("""\
+                from django.urls import path
+
+                from app.views import cart, show_cart
+
+                urlpatterns = [
+                    path("cart/", cart),
+                    path("cart/", show_cart),
+                ]
+            """)
+        }
+    )
+    (f,) = findings_for(repo.check(), "WC303")
+    assert (f.path, f.line, f.severity) == ("app/urls.py", 7, Severity.ERROR)
+    assert "show_cart" in f.message and "cart" in f.message and "line 6" in f.message
+    assert "app/urls.py:6" in f.hint and "app/urls.py:7" in f.hint
+
+
+def test_wc303_django_duplicate_path_with_keyword_args(repo):
+    repo.write(
+        {
+            "app/urls.py": dedent("""\
+                from django.urls import path
+
+                from app.views import cart, show_cart
+
+                urlpatterns = [
+                    path(route="cart/", view=cart, name="cart"),
+                    path(route="cart/", view=show_cart, name="show_cart"),
+                ]
+            """)
+        }
+    )
+    (f,) = findings_for(repo.check(), "WC303")
+    assert (f.path, f.line, f.severity) == ("app/urls.py", 7, Severity.ERROR)
+    assert "show_cart" in f.message and "cart" in f.message and "line 6" in f.message
+    assert "app/urls.py:6" in f.hint and "app/urls.py:7" in f.hint
+
+
+@pytest.mark.parametrize(
+    "import_stmt",
+    [
+        "import django.urls as urls",
+        "from django import urls",
+    ],
+)
+def test_wc303_django_duplicate_path_via_module_import(repo, import_stmt):
+    repo.write(
+        {
+            "app/urls.py": dedent(f"""\
+                {import_stmt}
+
+                from app.views import cart, show_cart
+
+                urlpatterns = [
+                    urls.path("cart/", cart),
+                    urls.path("cart/", show_cart),
+                ]
+            """)
+        }
+    )
+    (f,) = findings_for(repo.check(), "WC303")
+    assert (f.path, f.line, f.severity) == ("app/urls.py", 7, Severity.ERROR)
+    assert "show_cart" in f.message and "cart" in f.message and "line 6" in f.message
+    assert "app/urls.py:6" in f.hint and "app/urls.py:7" in f.hint
+
+
+@pytest.mark.parametrize(
+    ("source", "label"),
+    [
+        (
+            """\
+            from django.urls import path
+
+            urlpatterns = [
+                path("cart/", cart),
+                path("cart", show_cart),
+                path("checkout/", checkout),
+            ]
+            """,
+            "different paths",
+        ),
+        (
+            """\
+            from django.urls import re_path
+
+            urlpatterns = [
+                re_path(r"^cart/$", cart),
+                re_path(r"^cart/$", show_cart),
+            ]
+            """,
+            "re_path duplicates",
+        ),
+        (
+            """\
+            from django.urls import include, path
+
+            urlpatterns = [
+                path("cart/", include("cart.urls")),
+                path("cart/", include("shop.urls")),
+                path("cart/", show_cart),
+            ]
+            """,
+            "include duplicates",
+        ),
+        (
+            """\
+            from app.routing import path
+
+            urlpatterns = [
+                path("cart/", cart),
+                path("cart/", show_cart),
+            ]
+            """,
+            "non-django path import",
+        ),
+        (
+            """\
+            urlpatterns = [
+                path("cart/", cart),
+                path("cart/", show_cart),
+            ]
+            """,
+            "unimported path helper",
+        ),
+        (
+            """\
+            from django.urls import path
+
+            CART_PATH = "cart/"
+            urlpatterns = [
+                path(CART_PATH, cart),
+                path(CART_PATH, show_cart),
+            ]
+            """,
+            "dynamic route",
+        ),
+        (
+            """\
+            from django.urls import path
+
+            if DEBUG:
+                urlpatterns = [path("cart/", cart)]
+            else:
+                urlpatterns = [path("cart/", show_cart)]
+            """,
+            "if/else urlpatterns",
+        ),
+        (
+            """\
+            from django.urls import path
+
+            def build():
+                urlpatterns = [
+                    path("cart/", cart),
+                    path("cart/", show_cart),
+                ]
+                return urlpatterns
+            """,
+            "function-local urlpatterns",
+        ),
+        (
+            """\
+            from django.urls import path
+
+            urlpatterns: list
+            """,
+            "bare AnnAssign",
+        ),
+    ],
+)
+def test_wc303_django_urlpatterns_near_misses(repo, source, label):
+    repo.write({"app/urls.py": dedent(source)})
+    assert not findings_for(repo.check(), "WC303"), label
+
+
+def test_wc303_django_duplicate_path_only_when_new(repo):
+    base = dedent("""\
+        from django.urls import path
+
+        from app.views import cart, show_cart
+
+        urlpatterns = [
+            path("cart/", cart),
+        ]
+    """)
+    both = dedent("""\
+        from django.urls import path
+
+        from app.views import cart, show_cart
+
+        urlpatterns = [
+            path("cart/", cart),
+            path("cart/", show_cart),
+        ]
+    """)
+    repo.write({"app/urls.py": base}).commit("base urls")
+    repo.write({"app/urls.py": both})
+    (f,) = findings_for(repo.check(), "WC303")
+    assert (f.path, f.line) == ("app/urls.py", 7)
+    repo.commit("both urls")
+    repo.write({"app/urls.py": "# unrelated\n" + both})
+    assert not findings_for(repo.check(), "WC303")
