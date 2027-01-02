@@ -3675,3 +3675,130 @@ def test_wc201_uncalled_method_that_a_test_patches_is_silent(tmp_path, target):
     repo = Repo(tmp_path).write({"cart.py": _CART}).commit()
     repo.write({"tests/test_cart.py": test})
     assert not findings_for(repo.check(), "WC201")
+
+
+def test_wc203_deleted_template_still_rendered_by_bare_name(tmp_path):
+    repo = (
+        Repo(tmp_path)
+        .write(
+            {
+                "app/__init__.py": "",
+                "app/templates/cart.html": "<p>cart</p>\n",
+                "app/views.py": 'def cart():\n    return render_template("cart.html")\n',
+            }
+        )
+        .commit()
+    )
+    repo.delete("app/templates/cart.html")
+    (f,) = findings_for(repo.check(), "WC203")
+    assert f.severity.value == "warning"
+    assert (f.path, f.line) == ("app/views.py", 2)
+    assert "cart.html" in f.message
+    assert "app/templates/cart.html" in f.hint
+
+
+@pytest.mark.parametrize(
+    ("files", "views"),
+    [
+        (
+            {"admin/templates/cart.html": "<p>admin cart</p>\n"},
+            'def cart():\n    return render_template("cart.html")\n',
+        ),
+        (
+            {"admin/templates/cart.html": "<p>admin cart</p>\n"},
+            'def cart():\n    return render(request, template_name="cart.html")\n',
+        ),
+    ],
+    ids=["another templates folder has the file", "template_name keyword, file still in another folder"],
+)
+def test_wc203_deleted_template_silent_when_another_templates_folder_has_it(tmp_path, files, views):
+    repo = (
+        Repo(tmp_path)
+        .write({"app/__init__.py": "", "app/templates/cart.html": "<p>cart</p>\n", "app/views.py": views, **files})
+        .commit()
+    )
+    repo.delete("app/templates/cart.html")
+    assert not findings_for(repo.check(), "WC203")
+
+
+def test_wc203_deleted_file_outside_templates_with_bare_string_is_silent(tmp_path):
+    repo = (
+        Repo(tmp_path)
+        .write(
+            {
+                "app/__init__.py": "",
+                "docs/cart.html": "<p>cart</p>\n",
+                "app/views.py": 'def cart():\n    return render_template("cart.html")\n',
+            }
+        )
+        .commit()
+    )
+    repo.delete("docs/cart.html")
+    assert not findings_for(repo.check(), "WC203")
+
+
+def test_wc203_deleted_template_named_only_in_a_test_is_silent(tmp_path):
+    repo = (
+        Repo(tmp_path)
+        .write(
+            {
+                "app/__init__.py": "",
+                "app/templates/cart.html": "<p>cart</p>\n",
+                "tests/test_views.py": 'def test_cart(client):\n    assert render_template("cart.html")\n',
+            }
+        )
+        .commit()
+    )
+    repo.delete("app/templates/cart.html")
+    assert not findings_for(repo.check(), "WC203")
+
+
+def test_wc203_deleted_template_in_a_comment_or_log_message_is_silent(tmp_path):
+    views = (
+        "def cart():\n"
+        '    # old code: return render_template("cart.html")\n'
+        '    log.info("serving cart.html")\n'
+        "    return None\n"
+    )
+    repo = (
+        Repo(tmp_path)
+        .write({"app/__init__.py": "", "app/templates/cart.html": "<p>cart</p>\n", "app/views.py": views})
+        .commit()
+    )
+    repo.delete("app/templates/cart.html")
+    assert not findings_for(repo.check(), "WC203")
+
+
+def test_wc203_deleted_template_passed_to_a_bare_render_function_is_silent(tmp_path):
+    repo = (
+        Repo(tmp_path)
+        .write(
+            {
+                "app/__init__.py": "",
+                "app/templates/cart.html": "<p>cart</p>\n",
+                "app/views.py": 'def cart():\n    return render("cart.html")\n',
+            }
+        )
+        .commit()
+    )
+    repo.delete("app/templates/cart.html")
+    assert not findings_for(repo.check(), "WC203")
+
+
+def test_wc203_deleted_template_passed_to_a_django_style_render_is_reported(tmp_path):
+    repo = (
+        Repo(tmp_path)
+        .write(
+            {
+                "app/__init__.py": "",
+                "app/templates/cart.html": "<p>cart</p>\n",
+                "app/views.py": 'def cart(request):\n    return render(request, "cart.html")\n',
+            }
+        )
+        .commit()
+    )
+    repo.delete("app/templates/cart.html")
+    (f,) = findings_for(repo.check(), "WC203")
+    assert f.severity.value == "warning"
+    assert (f.path, f.line) == ("app/views.py", 2)
+    assert "cart.html" in f.message
