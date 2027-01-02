@@ -315,6 +315,8 @@ def _django_path_call(
         or (isinstance(view_node.func, ast.Attribute) and view_node.func.attr == "include")
     ):
         return None
+    if isinstance(view_node, ast.Attribute) and view_node.attr == "urls":
+        return None  # `admin.site.urls` and `api.urls` hold many routes, like an `include`
     return route_node.value, ast.unparse(view_node)
 
 
@@ -340,6 +342,8 @@ def _scan_urlpatterns(
         route_path, view_name = parsed
         if route_path in seen:
             first_line, first_name = seen[route_path]
+            if view_name == first_name:
+                continue  # one view under two names, so that `reverse()` finds both
             if ctx.is_new_line(m, elt.lineno) or ctx.is_new_line(m, first_line):
                 out.append(
                     finding(

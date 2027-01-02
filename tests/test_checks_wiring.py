@@ -1302,6 +1302,28 @@ def test_wc303_django_duplicate_path_via_module_import(repo, import_stmt):
         ),
         (
             """\
+            from django.urls import path
+
+            urlpatterns = [
+                path("cart/", cart, name="cart"),
+                path("cart/", cart, name="old_cart"),
+            ]
+            """,
+            "one view under two names",
+        ),
+        (
+            """\
+            from django.urls import path
+
+            urlpatterns = [
+                path("api/", v1.urls),
+                path("api/", v2.urls),
+            ]
+            """,
+            "objects that hold many routes",
+        ),
+        (
+            """\
             from app.routing import path
 
             urlpatterns = [
