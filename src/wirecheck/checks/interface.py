@@ -2118,14 +2118,15 @@ def _template_names(text: str, names: set[str]) -> Iterator[tuple[int, str]]:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
         return
+    # `try: render_template(...) except TemplateNotFound:` expects that the file may be missing.
+    tried = {id(n) for t in ast.walk(tree) if isinstance(t, ast.Try) for stmt in t.body for n in ast.walk(stmt)}
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
+        if not isinstance(node, ast.Call) or id(node) in tried:
             continue
         callee = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
         # A bare `render(request, name)` takes the name second; other libraries' `render(name)` is not a template call.
         args = node.args[1:2] if callee == "render" else node.args if callee in _TEMPLATE_CALLS else []
-        args += [kw.value for kw in node.keywords if kw.arg == "template_name"]
-        for arg in args:
+        for arg in [*args, *(kw.value for kw in node.keywords if kw.arg == "template_name")]:
             if isinstance(arg, ast.Constant) and arg.value in names:
                 yield arg.lineno, arg.value
 
@@ -2141,7 +2142,8 @@ def _dangling_templates(ctx: CheckContext) -> Iterator[Finding]:
         gone["/".join(parts[i + 1 :])] = old
     if not gone:
         return
-    # Another templates folder that still has the same name serves it, so stay silent.
+    # Another templates folder that still has the same name serves it, so stay silent. A loader can also read a
+    # folder with any other name (`FileSystemLoader("app/emails")`), so such a file counts too.
     deleted = set(ctx.changes.deleted_other)
     try:
         listing = gitdiff._git(ctx.index.root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
@@ -2151,7 +2153,11 @@ def _dangling_templates(ctx: CheckContext) -> Iterator[Finding]:
     wanted = {
         name: old
         for name, old in gone.items()
-        if not any(p == f"templates/{name}" or p.endswith(f"/templates/{name}") for p in present)
+        if not any(
+            f"/{p}".endswith(f"/templates/{name}")
+            or (f"/{p}".endswith(f"/{name}") and "templates" not in PurePosixPath(p).parts)
+            for p in present
+        )
     }
     if not wanted:
         return

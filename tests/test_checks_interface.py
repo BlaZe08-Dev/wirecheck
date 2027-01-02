@@ -3802,3 +3802,26 @@ def test_wc203_deleted_template_passed_to_a_django_style_render_is_reported(tmp_
     assert f.severity.value == "warning"
     assert (f.path, f.line) == ("app/views.py", 2)
     assert "cart.html" in f.message
+
+
+@pytest.mark.parametrize(
+    ("files", "views"),
+    [
+        ({"app/emails/cart.html": "hi\n"}, 'def cart(env):\n    return env.get_template("cart.html")\n'),
+        (
+            {},
+            "def cart():\n    try:\n"
+            '        return render_template("cart.html")\n'
+            "    except TemplateNotFound:\n        return ''\n",
+        ),
+    ],
+    ids=["a loader for a folder with another name", "a missing template is handled"],
+)
+def test_wc203_deleted_template_that_is_not_needed_is_silent(tmp_path, files, views):
+    repo = (
+        Repo(tmp_path)
+        .write({"app/__init__.py": "", "app/templates/cart.html": "<p>cart</p>\n", "app/views.py": views, **files})
+        .commit()
+    )
+    repo.delete("app/templates/cart.html")
+    assert not findings_for(repo.check(), "WC203")
